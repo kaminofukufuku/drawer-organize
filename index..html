@@ -1,0 +1,1441 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
+    <title>引き出し整理アプリ</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <style>
+        :root { --canvas-bg: #f8fafc; }
+        body { overscroll-behavior-y: contain; font-family: 'Helvetica Neue', Arial, 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', Meiryo, sans-serif; }
+        .rect-preview {
+            transition: width 0.3s, height 0.3s, background-color 0.3s, transform 0.05s linear;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            font-weight: bold; position: absolute; border: 1px solid rgba(0,0,0,0.3);
+            touch-action: none; box-sizing: border-box; user-select: none; text-align: center;
+        }
+        .dynamic-rect { z-index: 20; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.5); }
+        .is-overlapping { background-color: rgba(239, 68, 68, 0.8) !important; border: 2px solid #ef4444 !important; z-index: 45 !important; }
+        .draggable { cursor: move; }
+        
+        /* アクティブ（選択中）状態のスタイル */
+        .is-active {
+            z-index: 100 !important;
+            box-shadow: 0 0 0 2px #3b82f6, 0 8px 24px rgba(0,0,0,0.4) !important;
+        }
+
+        .checkerboard {
+            background-color: var(--canvas-bg);
+            background-image: linear-gradient(45deg, #e2e8f0 25%, transparent 25%), 
+                              linear-gradient(-45deg, #e2e8f0 25%, transparent 25%), 
+                              linear-gradient(45deg, transparent 75%, #e2e8f0 75%), 
+                              linear-gradient(-45deg, transparent 75%, #e2e8f0 75%);
+            background-size: 20px 20px; touch-action: pinch-zoom; 
+        }
+        
+        /* 四隅のボタンのスタイル */
+        .control-btn {
+            display: none; /* デフォルトは非表示 */
+            position: absolute; background: #ffffff; border-radius: 50%; padding: 4px;
+            cursor: pointer; pointer-events: auto; align-items: center; justify-content: center;
+            border: 1px solid rgba(0,0,0,0.2); z-index: 150; width: 34px; height: 34px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+        }
+        .is-active .control-btn {
+            display: flex; /* トレーが選択されたら表示 */
+        }
+        .control-btn:hover { background: #f8fafc; transform: scale(1.05); }
+        .control-btn:active { transform: scale(0.95); background: #f1f5f9; }
+        .delete-btn { top: -17px; right: -17px; color: #ef4444; }
+        .rotate-btn { bottom: -17px; right: -17px; color: #3b82f6; }
+        .duplicate-btn { top: -17px; left: -17px; color: #10b981; }
+        
+        .margin-guide { position: absolute; pointer-events: none; border: 1px dashed #ef4444; z-index: 50; display: flex; align-items: center; justify-content: center; }
+        .margin-label {
+            background: #ef4444; color: white; font-size: 11px; padding: 0 8px; height: 20px;
+            border-radius: 3px; position: absolute; white-space: nowrap; font-weight: bold;
+            z-index: 60; box-shadow: 0 1px 3px rgba(0,0,0,0.3); display: flex; align-items: center; justify-content: center; line-height: 1;
+        }
+        
+        .loading-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.85); display: none; flex-direction: column; align-items: center; justify-content: center; color: white; z-index: 2000; }
+        .label-text { pointer-events: none; user-select: none; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.2; z-index: 10; }
+        
+        .input-row { display: flex; align-items: center; gap: 0.4rem; width: 100%; }
+        .input-row input, .input-row select { font-size: 12px; padding: 6px 8px; border-radius: 4px; border: 1px solid #cbd5e1; outline: none; }
+        .input-row input:focus { border-color: #3b82f6; box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.1); }
+        .compact-label { font-size: 11px; font-weight: bold; color: #475569; white-space: nowrap; }
+
+        .counter-btn {
+            width: 28px; height: 28px; display: flex; align-items: center; justify-content: center;
+            background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; cursor: pointer;
+            font-weight: bold; font-size: 14px; transition: all 0.1s;
+        }
+        .counter-btn:active { background: #f1f5f9; transform: scale(0.95); }
+        
+        input::-webkit-outer-spin-button,
+        input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+        input[type=number] { -moz-appearance: textfield; }
+
+        .tray-list-item { transition: all 0.2s; }
+        .tray-list-item:hover { background-color: #f8fafc; }
+        
+        .hide-on-export { display: none !important; }
+    </style>
+</head>
+<body class="bg-slate-200 min-h-screen p-0 md:p-4 font-sans relative">
+
+    <div id="loading" class="loading-overlay">
+        <div class="w-12 h-12 border-4 border-white border-t-blue-500 rounded-full animate-spin mb-4"></div>
+        <span class="font-bold text-lg">処理中...</span>
+    </div>
+
+    <!-- カスタムモーダル（確認ダイアログ） -->
+    <div id="custom-modal" class="fixed inset-0 bg-black/60 hidden flex-col items-center justify-center z-[3000] p-4">
+        <div class="bg-white rounded-xl shadow-2xl p-6 max-w-sm w-full">
+            <h3 id="modal-title" class="text-lg font-bold text-slate-800 mb-3 flex items-center gap-2">
+                確認
+            </h3>
+            <p id="modal-message" class="text-sm text-slate-600 mb-6 leading-relaxed"></p>
+            <div class="flex justify-end gap-3">
+                <button id="modal-cancel-btn" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-lg transition-colors text-sm">キャンセル</button>
+                <button id="modal-ok-btn" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow transition-colors text-sm">はい</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="max-w-[1400px] mx-auto w-full bg-white md:rounded-2xl shadow-xl overflow-hidden flex flex-col border border-slate-300">
+        <header class="p-4 border-b bg-slate-800 text-white flex justify-between items-center z-50">
+            <h1 class="text-xl font-bold tracking-wide flex items-center gap-2">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="9" y1="21" x2="9" y2="9"></line></svg>
+                引き出し整理アプリ
+            </h1>
+            <div class="flex gap-2">
+                <button id="btn-export-pdf" class="text-sm font-bold text-slate-800 bg-white px-4 py-2 rounded shadow transition-colors hover:bg-slate-100 flex items-center gap-1">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="18" x2="12" y2="12"></line><line x1="9" y1="15" x2="15" y2="15"></line></svg>
+                    PDF出力(A4)
+                </button>
+            </div>
+        </header>
+
+        <div class="flex flex-col lg:flex-row h-full min-h-[800px]">
+            <!-- 左パネル：設定 -->
+            <div id="settings-panel" class="lg:w-[350px] bg-slate-50 border-r border-slate-200 flex flex-col z-10">
+                <div class="p-4 overflow-y-auto flex-grow space-y-4">
+                    
+                    <!-- 引き出し設定 -->
+                    <div class="bg-white p-4 rounded-lg shadow-sm border border-slate-200">
+                        <h2 class="text-sm font-bold text-slate-700 mb-3 flex items-center gap-1 border-b pb-2">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+                            引き出しの寸法
+                        </h2>
+                        <div class="input-row justify-between mb-2">
+                            <div class="flex items-center gap-1">
+                                <span class="compact-label">たて</span>
+                                <input type="number" id="drawer-h" value="400" class="w-16 text-right font-mono">
+                            </div>
+                            <span class="text-slate-400">×</span>
+                            <div class="flex items-center gap-1">
+                                <span class="compact-label">よこ</span>
+                                <input type="number" id="drawer-w" value="300" class="w-16 text-right font-mono">
+                            </div>
+                        </div>
+                        <div class="input-row">
+                            <div class="flex items-center gap-1">
+                                <span class="compact-label">高さ</span>
+                                <input type="number" id="drawer-d" value="100" class="w-16 text-right font-mono">
+                            </div>
+                            <span class="text-xs text-slate-500 ml-1">mm</span>
+                        </div>
+                    </div>
+
+                    <!-- 選択中トレーの操作パネル -->
+                    <div id="active-tray-panel" class="bg-indigo-50 p-4 rounded-lg shadow-sm border border-indigo-200 hidden transition-all">
+                        <h2 class="text-sm font-bold text-indigo-800 mb-3 flex items-center gap-1 border-b border-indigo-200 pb-2">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"></path><polyline points="10 17 15 12 10 7"></polyline><line x1="15" y1="12" x2="3" y2="12"></line></svg>
+                            選択中のトレーを操作
+                        </h2>
+                        <div class="flex gap-2">
+                            <button id="panel-btn-rot" class="flex-1 py-2 bg-white text-blue-600 border border-blue-200 font-bold rounded shadow-sm hover:bg-blue-50 text-xs flex flex-col items-center justify-center gap-1">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"></path><polyline points="21 3 21 8 16 8"></polyline></svg>
+                                回転
+                            </button>
+                            <button id="panel-btn-dup" class="flex-1 py-2 bg-white text-emerald-600 border border-emerald-200 font-bold rounded shadow-sm hover:bg-emerald-50 text-xs flex flex-col items-center justify-center gap-1">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                                複製
+                            </button>
+                            <button id="panel-btn-del" class="flex-1 py-2 bg-white text-red-600 border border-red-200 font-bold rounded shadow-sm hover:bg-red-50 text-xs flex flex-col items-center justify-center gap-1">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                                削除
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- 新規トレー登録 -->
+                    <div class="bg-blue-50 p-4 rounded-lg shadow-sm border border-blue-200">
+                        <h2 class="text-sm font-bold text-blue-800 mb-3 flex items-center justify-between border-b border-blue-200 pb-2">
+                            <span class="flex items-center gap-1">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect></svg>
+                                新しいトレーを登録
+                            </span>
+                            <span id="tray-count" class="text-xs bg-blue-200 text-blue-800 px-2 py-0.5 rounded-full">0/30</span>
+                        </h2>
+                        <div class="input-row justify-between mb-2">
+                            <div class="flex items-center gap-1">
+                                <span class="compact-label text-blue-800">たて</span>
+                                <input type="number" id="new-tray-h" placeholder="100" class="w-16 text-right font-mono">
+                            </div>
+                            <span class="text-slate-400">×</span>
+                            <div class="flex items-center gap-1">
+                                <span class="compact-label text-blue-800">よこ</span>
+                                <input type="number" id="new-tray-w" placeholder="100" class="w-16 text-right font-mono">
+                            </div>
+                        </div>
+                        <div class="input-row justify-between mb-3">
+                            <div class="flex items-center gap-1">
+                                <span class="compact-label text-blue-800">高さ</span>
+                                <input type="number" id="new-tray-d" placeholder="50" class="w-16 text-right font-mono">
+                            </div>
+                            <div class="flex items-center ml-2">
+                                <input type="color" id="new-tray-color" value="#fca5a5" class="w-8 h-8 p-0.5 bg-white cursor-pointer rounded border border-slate-300">
+                            </div>
+                        </div>
+                        <button id="btn-add-tray" class="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-md shadow transition-colors text-sm">
+                            この寸法を登録する
+                        </button>
+                        <p id="error-msg" class="text-red-500 text-xs mt-2 hidden font-bold"></p>
+                    </div>
+
+                    <!-- 登録済みトレーリスト -->
+                    <div>
+                        <h2 class="text-sm font-bold text-slate-700 mb-2">登録済みトレー</h2>
+                        <div id="tray-list-container" class="space-y-2 max-h-[300px] overflow-y-auto pr-1">
+                            <!-- JSで生成 -->
+                            <div class="text-center text-slate-400 text-xs py-4">まだトレーが登録されていません。<br>上のフォームから追加してください。</div>
+                        </div>
+                    </div>
+
+                    <!-- 展開図出力設定 -->
+                    <div class="bg-orange-50 p-4 rounded-lg shadow-sm border border-orange-200 mt-2">
+                        <h2 class="text-sm font-bold text-orange-800 mb-3 flex items-center justify-between border-b border-orange-200 pb-2">
+                            <span class="flex items-center gap-1">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
+                                展開図を出力 (SVG)
+                            </span>
+                        </h2>
+                        <div class="input-row justify-between mb-3">
+                            <div class="flex flex-col gap-1 w-1/2 pr-2 border-r border-orange-200">
+                                <span class="compact-label text-orange-800">紙の厚み</span>
+                                <div class="flex items-center">
+                                    <input type="number" id="svg-thickness" value="1.0" step="0.1" class="w-full text-right font-mono text-sm px-2">
+                                    <span class="text-xs text-orange-600 ml-1">mm</span>
+                                </div>
+                            </div>
+                            <div class="flex flex-col gap-1 w-1/2 pl-2">
+                                <span class="compact-label text-orange-800">糊代の幅</span>
+                                <div class="flex items-center">
+                                    <input type="number" id="svg-glue-width" value="10" class="w-full text-right font-mono text-sm px-2">
+                                    <span class="text-xs text-orange-600 ml-1">mm</span>
+                                </div>
+                            </div>
+                        </div>
+                        <button id="btn-export-svg" class="w-full py-2 bg-orange-600 hover:bg-orange-700 text-white font-bold rounded-md shadow transition-colors text-sm">
+                            展開図をダウンロード
+                        </button>
+                    </div>
+                    
+                </div>
+                <div class="p-4 border-t bg-white">
+                    <button id="btn-clear-all" class="w-full py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-sm font-bold rounded-md transition-colors">
+                        引き出しを空にする
+                    </button>
+                </div>
+            </div>
+
+            <!-- 右パネル：エクスポート対象（キャンバス＋一覧表） -->
+            <div id="export-target" class="flex-grow flex flex-col relative bg-white overflow-hidden p-6 gap-6">
+                
+                <div class="text-center hide-on-export-reverse hidden" id="pdf-header">
+                    <h2 class="text-2xl font-bold text-slate-800 mb-1 border-b-2 border-slate-800 inline-block px-4 pb-1">引き出し配置図面</h2>
+                    <p class="text-sm text-slate-500 mt-2" id="pdf-drawer-size">引き出し寸法: -- × -- × -- mm</p>
+                </div>
+
+                <!-- 操作ヒント -->
+                <div class="text-sm text-blue-700 bg-blue-50 border border-blue-200 px-3 py-2 rounded shadow-sm flex items-center gap-2 hide-on-export">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="shrink-0"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+                    <span><b>ヒント：</b>図面上のトレーを<b>タップ</b>すると、左メニューとトレーの四隅に操作ボタンが出ます。</span>
+                </div>
+
+                <!-- キャンバス -->
+                <div id="canvas-container" class="checkerboard flex-grow relative flex items-center justify-center min-h-[400px] rounded-lg border-2 border-dashed border-slate-300">
+                    
+                    <div id="drawer-rect" class="rect-preview z-10 border-slate-800 border-4 shadow-2xl relative bg-[#f4f4f5]">
+                        <span id="drawer-label" class="absolute bottom-2 right-2 text-slate-600 text-[10px] sm:text-xs font-mono pointer-events-none opacity-80 uppercase tracking-widest font-black bg-white/70 px-2 py-1 rounded z-20 whitespace-nowrap">引き出し</span>
+                    </div>
+                    
+                    <div id="guides-container" class="absolute inset-0 pointer-events-none z-40"></div>
+                </div>
+
+                <!-- 色と寸法の一覧（レジェンド） -->
+                <div id="legend-panel" class="bg-white border-t-2 border-slate-200 pt-4">
+                    <h3 class="text-base font-bold text-slate-800 mb-3 flex items-center gap-2">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
+                        配置トレー一覧
+                    </h3>
+                    <div id="legend-grid" class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
+                        <!-- JSで生成 -->
+                        <div class="text-sm text-slate-400 col-span-full">配置されているトレーはありません。</div>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // 定数設定
+        const DPI = 96;
+        const MM_TO_PX = DPI / 25.4;
+        const SNAP_THRESHOLD_MM = 8;
+        const MAX_TRAY_TYPES = 30;
+
+        // おすすめのプリセットカラー配列（30色）
+        const presetColors = [
+            "#fca5a5", "#fdba74", "#fcd34d", "#fde047", "#bef264", "#86efac", "#6ee7b7", "#5eead4", "#67e8f9", "#7dd3fc", 
+            "#93c5fd", "#c4b5fd", "#d8b4fe", "#f0abfc", "#f9a8d4", "#fda4af", "#fb923c", "#fbbf24", "#facc15", "#a3e635",
+            "#4ade80", "#34d399", "#2dd4bf", "#22d3ee", "#38bdf8", "#60a5fa", "#a78bfa", "#c084fc", "#e879f9", "#f472b6"
+        ];
+
+        // 状態管理
+        let trayTypes = []; // 登録されたトレーの種類
+        let instances = []; // キャンバスに配置されたトレー
+        
+        let currentScale = 1;
+        let activeInstId = null;
+        let draggingInstId = null;
+
+        // 保存機能用の変数
+        let db = null;
+        let auth = null;
+        let currentUserId = null;
+        let appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        let saveTimeout = null;
+
+        // DOM要素参照
+        const ui = {
+            drawer: {
+                w: document.getElementById('drawer-w'),
+                h: document.getElementById('drawer-h'),
+                d: document.getElementById('drawer-d'),
+                el: document.getElementById('drawer-rect'),
+                label: document.getElementById('drawer-label')
+            },
+            newTray: {
+                w: document.getElementById('new-tray-w'),
+                h: document.getElementById('new-tray-h'),
+                d: document.getElementById('new-tray-d'),
+                color: document.getElementById('new-tray-color')
+            },
+            container: document.getElementById('canvas-container'),
+            guides: document.getElementById('guides-container'),
+            listContainer: document.getElementById('tray-list-container'),
+            legendGrid: document.getElementById('legend-grid'),
+            trayCount: document.getElementById('tray-count'),
+            errorMsg: document.getElementById('error-msg'),
+            loading: document.getElementById('loading'),
+            activePanel: document.getElementById('active-tray-panel')
+        };
+
+        // Hex色をRGBAに変換するヘルパー
+        function hexToRgba(hex, alpha) {
+            const r = parseInt(hex.slice(1, 3), 16);
+            const g = parseInt(hex.slice(3, 5), 16);
+            const b = parseInt(hex.slice(5, 7), 16);
+            return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+        }
+        
+        function getContrastColor(hexColor) {
+            const r = parseInt(hexColor.slice(1,3), 16);
+            const g = parseInt(hexColor.slice(3,5), 16);
+            const b = parseInt(hexColor.slice(5,7), 16);
+            const yiq = ((r*299)+(g*587)+(b*114))/1000;
+            return (yiq >= 128) ? '#1e293b' : '#ffffff';
+        }
+
+        function getBaseUnitPx(val) {
+            let v = parseFloat(val) || 0;
+            return v * MM_TO_PX;
+        }
+
+        // --- カスタムモーダル表示ロジック ---
+        function showModal(titleHtml, messageHtml, isConfirm = false) {
+            return new Promise((resolve) => {
+                const modal = document.getElementById('custom-modal');
+                const titleEl = document.getElementById('modal-title');
+                const msgEl = document.getElementById('modal-message');
+                const okBtn = document.getElementById('modal-ok-btn');
+                const cancelBtn = document.getElementById('modal-cancel-btn');
+
+                titleEl.innerHTML = titleHtml;
+                msgEl.innerHTML = messageHtml;
+                
+                if (isConfirm) {
+                    cancelBtn.style.display = 'block';
+                    okBtn.textContent = 'はい';
+                } else {
+                    cancelBtn.style.display = 'none';
+                    okBtn.textContent = 'OK';
+                }
+                
+                modal.classList.remove('hidden');
+                modal.classList.add('flex');
+
+                const cleanup = () => {
+                    modal.classList.add('hidden');
+                    modal.classList.remove('flex');
+                    okBtn.removeEventListener('click', onOk);
+                    cancelBtn.removeEventListener('click', onCancel);
+                };
+
+                const onOk = () => { cleanup(); resolve(true); };
+                const onCancel = () => { cleanup(); resolve(false); };
+
+                okBtn.addEventListener('click', onOk);
+                cancelBtn.addEventListener('click', onCancel);
+            });
+        }
+
+
+        // --- ストレージ (自動保存・復元) 管理ロジック ---
+
+        function triggerSave() {
+            if (saveTimeout) clearTimeout(saveTimeout);
+            saveTimeout = setTimeout(saveState, 500);
+        }
+
+        async function initStorage() {
+            if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+                try {
+                    const { initializeApp } = await import("https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js");
+                    const { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } = await import("https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js");
+                    const { getFirestore } = await import("https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js");
+                    
+                    const firebaseConfig = JSON.parse(__firebase_config);
+                    const app = initializeApp(firebaseConfig);
+                    auth = getAuth(app);
+                    db = getFirestore(app);
+                    
+                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                        await signInWithCustomToken(auth, __initial_auth_token);
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+                    
+                    onAuthStateChanged(auth, async (user) => {
+                        if (user) {
+                            currentUserId = user.uid;
+                            await loadStateFromFirestore();
+                        } else {
+                            currentUserId = null;
+                        }
+                    });
+                } catch(e) {
+                    console.error("Storage init failed. Using fallback.", e);
+                    loadStateFromLocalFallback();
+                }
+            } else {
+                loadStateFromLocalFallback();
+            }
+        }
+
+        async function saveState() {
+            const state = {
+                drawerW: ui.drawer.w.value,
+                drawerH: ui.drawer.h.value,
+                drawerD: ui.drawer.d.value,
+                trayTypes: trayTypes,
+                instances: instances
+            };
+            
+            if (db && currentUserId) {
+                try {
+                    const { doc, setDoc } = await import("https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js");
+                    const docRef = doc(db, 'artifacts', appId, 'users', currentUserId, 'drawerState', 'default');
+                    await setDoc(docRef, state);
+                } catch(e) { console.error(e); }
+            } else {
+                try {
+                    window['local' + 'Storage'].setItem('drawerOrganizerState', JSON.stringify(state));
+                } catch(e) { console.error(e); }
+            }
+        }
+
+        async function loadStateFromFirestore() {
+            try {
+                const { doc, getDoc } = await import("https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js");
+                const docRef = doc(db, 'artifacts', appId, 'users', currentUserId, 'drawerState', 'default');
+                const docSnap = await getDoc(docRef);
+                if (docSnap.exists()) {
+                    applyState(docSnap.data());
+                }
+            } catch(e) { console.error(e); }
+        }
+
+        function loadStateFromLocalFallback() {
+            try {
+                const saved = window['local' + 'Storage'].getItem('drawerOrganizerState');
+                if (saved) applyState(JSON.parse(saved));
+            } catch(e) { console.error(e); }
+        }
+
+        function applyState(state) {
+            if (state.drawerW) ui.drawer.w.value = state.drawerW;
+            if (state.drawerH) ui.drawer.h.value = state.drawerH;
+            if (state.drawerD) ui.drawer.d.value = state.drawerD;
+            if (state.trayTypes) trayTypes = state.trayTypes;
+            if (state.instances) instances = state.instances;
+            
+            if(trayTypes.length > 0) {
+                const nextColorIndex = trayTypes.length % presetColors.length;
+                ui.newTray.color.value = presetColors[nextColorIndex];
+            } else {
+                ui.newTray.color.value = presetColors[0];
+            }
+            
+            updateUI();
+        }
+
+        // --- データ管理ロジック ---
+
+        async function addTrayType() {
+            ui.errorMsg.classList.add('hidden');
+            
+            if (trayTypes.length >= MAX_TRAY_TYPES) {
+                showError(`登録できるトレーは最大${MAX_TRAY_TYPES}種類までです。`);
+                return;
+            }
+
+            const w = parseFloat(ui.newTray.w.value);
+            const h = parseFloat(ui.newTray.h.value);
+            const d = parseFloat(ui.newTray.d.value) || 0; // トレーの高さ（深さ）
+            const color = ui.newTray.color.value;
+            const drawerD = parseFloat(ui.drawer.d.value) || 0; // 引き出しの高さ（深さ）
+
+            if (!w || !h || w <= 0 || h <= 0 || d <= 0) {
+                showError("たて・よこ・高さを正しく入力してください。");
+                return;
+            }
+
+            // 引き出しの高さチェック
+            if (drawerD > 0 && d > drawerD) {
+                const titleHtml = `<svg class="w-6 h-6 text-yellow-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg> 高さの確認`;
+                const msgHtml = `入力されたトレーの高さ（<b>${d}mm</b>）が、引き出しの高さ（<b>${drawerD}mm</b>）を超えています。<br><br>このまま登録してもよろしいですか？`;
+                const confirmed = await showModal(titleHtml, msgHtml, true);
+                if (!confirmed) {
+                    return;
+                }
+            }
+
+            const id = `type-${Date.now()}`;
+            trayTypes.push({ id, w, h, d, color });
+            
+            const nextColorIndex = trayTypes.length % presetColors.length;
+            ui.newTray.color.value = presetColors[nextColorIndex];
+            ui.newTray.w.value = "";
+            ui.newTray.h.value = "";
+            ui.newTray.d.value = "";
+            ui.newTray.h.focus(); 
+
+            updateUI();
+        }
+
+        function removeTrayType(typeId) {
+            instances = instances.filter(inst => inst.typeId !== typeId);
+            trayTypes = trayTypes.filter(t => t.id !== typeId);
+            if(activeInstId && !instances.find(i => i.id === activeInstId)) {
+                activeInstId = null;
+            }
+            updateUI();
+        }
+
+        function showError(msg) {
+            ui.errorMsg.textContent = msg;
+            ui.errorMsg.classList.remove('hidden');
+        }
+
+        function getCountForType(typeId) {
+            return instances.filter(i => i.typeId === typeId).length;
+        }
+
+        // --- 描画・UI更新ロジック ---
+
+        function updateUI() {
+            ui.trayCount.textContent = `${trayTypes.length}/${MAX_TRAY_TYPES}`;
+            renderTrayList();
+            renderLegend();
+            renderDOM();
+            updateActivePanelVisibility();
+            triggerSave(); 
+        }
+
+        function updateDrawer() {
+            updateDisplay();
+            triggerSave(); 
+        }
+
+        function updateActivePanelVisibility() {
+            if (activeInstId && instances.find(i => i.id === activeInstId)) {
+                ui.activePanel.classList.remove('hidden');
+            } else {
+                ui.activePanel.classList.add('hidden');
+            }
+        }
+
+        function renderTrayList() {
+            if (trayTypes.length === 0) {
+                ui.listContainer.innerHTML = '<div class="text-center text-slate-400 text-xs py-4">まだトレーが登録されていません。<br>上のフォームから追加してください。</div>';
+                return;
+            }
+
+            ui.listContainer.innerHTML = '';
+            trayTypes.forEach((tray, index) => {
+                const count = getCountForType(tray.id);
+                const el = document.createElement('div');
+                el.className = 'tray-list-item bg-white p-2 rounded border border-slate-200 flex items-center justify-between shadow-sm';
+                const textColor = getContrastColor(tray.color);
+                
+                el.innerHTML = `
+                    <div class="flex items-center gap-2">
+                        <div class="w-6 h-6 rounded flex items-center justify-center font-bold text-[10px] border border-black/10 shrink-0" 
+                             style="background-color: ${tray.color}; color: ${textColor};">
+                            ${index + 1}
+                        </div>
+                        <div class="font-mono text-[13px] font-bold text-slate-700 leading-tight">
+                            <span class="text-xs text-slate-400">たて</span>${tray.h}<span class="text-xs text-slate-400 mx-0.5">×</span><span class="text-xs text-slate-400">よこ</span>${tray.w}
+                            <span class="text-xs text-slate-400 ml-1">高</span>${tray.d || '-'}
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-1 shrink-0">
+                        <button data-action="minus" data-type-id="${tray.id}" class="counter-btn h-7 w-7 text-slate-500">－</button>
+                        <div class="w-7 text-center font-black text-slate-700 text-sm">${count}</div>
+                        <button data-action="plus" data-type-id="${tray.id}" class="counter-btn h-7 w-7 text-blue-600 border-blue-200 bg-blue-50">＋</button>
+                        <button data-action="delete" data-type-id="${tray.id}" class="ml-1 text-slate-300 hover:text-red-500 transition-colors p-1" title="種類を削除">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"></path><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path></svg>
+                        </button>
+                    </div>
+                `;
+                ui.listContainer.appendChild(el);
+            });
+        }
+
+        function renderLegend() {
+            const usedTypes = trayTypes.filter(t => getCountForType(t.id) > 0);
+
+            if (usedTypes.length === 0) {
+                ui.legendGrid.innerHTML = '<div class="text-sm text-slate-400 col-span-full py-2">配置されているトレーはありません。</div>';
+                return;
+            }
+
+            ui.legendGrid.innerHTML = '';
+            usedTypes.forEach((tray, index) => {
+                const count = getCountForType(tray.id);
+                const trayNumber = trayTypes.findIndex(t => t.id === tray.id) + 1;
+                const el = document.createElement('div');
+                el.className = 'flex items-center bg-slate-50 p-2 rounded border border-slate-200';
+                const textColor = getContrastColor(tray.color);
+                
+                el.innerHTML = `
+                    <div class="w-8 h-8 rounded shrink-0 flex items-center justify-center font-bold text-xs border border-black/10 shadow-sm" 
+                         style="background-color: ${tray.color}; color: ${textColor};">
+                        ${trayNumber}
+                    </div>
+                    <div class="ml-3 flex-grow">
+                        <div class="text-[11px] text-slate-500 leading-tight">たて×よこ×高さ</div>
+                        <div class="font-mono text-[13px] font-bold text-slate-800 leading-none">${tray.h}×${tray.w}×${tray.d || '-'}</div>
+                    </div>
+                    <div class="text-right shrink-0">
+                        <div class="text-[10px] text-slate-400">数量</div>
+                        <div class="font-black text-slate-700 text-lg leading-none">${count}<span class="text-xs font-normal ml-0.5">個</span></div>
+                    </div>
+                `;
+                ui.legendGrid.appendChild(el);
+            });
+        }
+
+        // --- 配置ロジック ---
+
+        function checkCollision(inst1, inst2) {
+            const t1 = trayTypes.find(t => t.id === inst1.typeId);
+            const t2 = trayTypes.find(t => t.id === inst2.typeId);
+            if (!t1 || !t2) return false;
+
+            const w1 = inst1.rotated ? t1.h : t1.w;
+            const h1 = inst1.rotated ? t1.w : t1.h;
+            const w2 = inst2.rotated ? t2.h : t2.w;
+            const h2 = inst2.rotated ? t2.w : t2.h;
+            
+            return (inst1.x + w1/2 > inst2.x - w2/2 + 0.01) && (inst1.x - w1/2 < inst2.x + w2/2 - 0.01) && 
+                   (inst1.y + h1/2 > inst2.y - h2/2 + 0.01) && (inst1.y - h1/2 < inst2.y + h2/2 - 0.01);
+        }
+
+        function smartAddInstance(typeId) {
+            const trayType = trayTypes.find(t => t.id === typeId);
+            if (!trayType) return;
+
+            const drawerW = parseFloat(ui.drawer.w.value) || 100;
+            const drawerH = parseFloat(ui.drawer.h.value) || 100;
+            
+            const typeInstances = instances.filter(i => i.typeId === typeId);
+            const inheritedRotation = typeInstances.length > 0 ? typeInstances[typeInstances.length - 1].rotated : false;
+            
+            const nw = inheritedRotation ? trayType.h : trayType.w;
+            const nh = inheritedRotation ? trayType.w : trayType.h;
+            
+            const lx = (drawerW - nw) / 2;
+            const ly = (drawerH - nh) / 2;
+            
+            let bestPos = { x: -lx, y: -ly }; 
+            
+            const anchorPoints = [{x: -lx, y: -ly}];
+            instances.forEach(inst => {
+                const t = trayTypes.find(type => type.id === inst.typeId);
+                if (!t) return;
+                const iw = inst.rotated ? t.h : t.w;
+                const ih = inst.rotated ? t.w : t.h;
+                
+                anchorPoints.push({ x: inst.x + iw/2 + nw/2, y: inst.y - ih/2 + nh/2 }); 
+                anchorPoints.push({ x: inst.x - iw/2 + nw/2, y: inst.y + ih/2 + nh/2 }); 
+                anchorPoints.push({ x: inst.x + iw/2 + nw/2, y: inst.y }); 
+                anchorPoints.push({ x: inst.x, y: inst.y + ih/2 + nh/2 }); 
+            });
+            
+            anchorPoints.sort((a,b) => a.y - b.y || a.x - b.x);
+            
+            for (let pt of anchorPoints) {
+                if (pt.x < -lx - 0.1 || pt.x > lx + 0.1 || pt.y < -ly - 0.1 || pt.y > ly + 0.1) continue;
+                
+                let testInst = { id: 'test', typeId, x: pt.x, y: pt.y, rotated: inheritedRotation };
+                let col = false;
+                for (let other of instances) {
+                    if (checkCollision(testInst, other)) { col = true; break; }
+                }
+                if (!col) { bestPos = pt; break; }
+            }
+
+            const newInstId = `inst-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
+            instances.push({ 
+                id: newInstId, 
+                typeId, 
+                x: bestPos.x, 
+                y: bestPos.y, 
+                rotated: inheritedRotation 
+            });
+            
+            activeInstId = newInstId; 
+            updateUI();
+        }
+
+        function duplicateInstance(sourceInst) {
+            const typeId = sourceInst.typeId;
+            const trayType = trayTypes.find(t => t.id === typeId);
+            if (!trayType) return;
+
+            const drawerW = parseFloat(ui.drawer.w.value) || 100;
+            const drawerH = parseFloat(ui.drawer.h.value) || 100;
+            
+            const inheritedRotation = sourceInst.rotated;
+            const nw = inheritedRotation ? trayType.h : trayType.w;
+            const nh = inheritedRotation ? trayType.w : trayType.h;
+            
+            const lx = (drawerW - nw) / 2;
+            const ly = (drawerH - nh) / 2;
+            
+            let bestPos = { x: sourceInst.x, y: sourceInst.y }; 
+            
+            const anchorPoints = [
+                { x: sourceInst.x + nw + 2, y: sourceInst.y },
+                { x: sourceInst.x, y: sourceInst.y + nh + 2 },
+                { x: -lx, y: -ly }
+            ];
+            
+            instances.forEach(inst => {
+                const t = trayTypes.find(type => type.id === inst.typeId);
+                if (!t) return;
+                const iw = inst.rotated ? t.h : t.w;
+                const ih = inst.rotated ? t.w : t.h;
+                
+                anchorPoints.push({ x: inst.x + iw/2 + nw/2, y: inst.y - ih/2 + nh/2 }); 
+                anchorPoints.push({ x: inst.x - iw/2 + nw/2, y: inst.y + ih/2 + nh/2 }); 
+                anchorPoints.push({ x: inst.x + iw/2 + nw/2, y: inst.y }); 
+                anchorPoints.push({ x: inst.x, y: inst.y + ih/2 + nh/2 }); 
+            });
+            
+            anchorPoints.sort((a,b) => {
+                const distA = Math.pow(a.x - sourceInst.x, 2) + Math.pow(a.y - sourceInst.y, 2);
+                const distB = Math.pow(b.x - sourceInst.x, 2) + Math.pow(b.y - sourceInst.y, 2);
+                return distA - distB;
+            });
+            
+            for (let pt of anchorPoints) {
+                if (pt.x < -lx - 0.1 || pt.x > lx + 0.1 || pt.y < -ly - 0.1 || pt.y > ly + 0.1) continue;
+                
+                let testInst = { id: 'test', typeId, x: pt.x, y: pt.y, rotated: inheritedRotation };
+                let col = false;
+                for (let other of instances) {
+                    if (checkCollision(testInst, other)) { col = true; break; }
+                }
+                if (!col) { bestPos = pt; break; }
+            }
+
+            const newInstId = `inst-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
+            instances.push({ 
+                id: newInstId, 
+                typeId, 
+                x: bestPos.x, 
+                y: bestPos.y, 
+                rotated: inheritedRotation 
+            });
+            
+            activeInstId = newInstId; 
+            updateUI();
+        }
+
+        function removeInstanceByType(typeId) {
+            const typeInstances = instances.filter(i => i.typeId === typeId);
+            if (typeInstances.length === 0) return;
+            
+            const lastInstance = typeInstances[typeInstances.length - 1];
+            if (activeInstId === lastInstance.id) activeInstId = null;
+            instances = instances.filter(i => i.id !== lastInstance.id);
+            
+            updateUI();
+        }
+
+        function removeInstance(id) {
+            if (activeInstId === id) activeInstId = null;
+            instances = instances.filter(i => i.id !== id);
+            updateUI();
+        }
+
+        async function clearAllInstances() {
+            if (instances.length === 0) {
+                const titleHtml = `<svg class="w-6 h-6 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg> お知らせ`;
+                await showModal(titleHtml, "引き出しはすでに空です。", false);
+                return;
+            }
+            
+            const titleHtml = `<svg class="w-6 h-6 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg> 削除の確認`;
+            const confirmed = await showModal(titleHtml, "引き出しの中のトレーをすべて削除しますか？", true);
+            if (confirmed) {
+                instances = [];
+                activeInstId = null;
+                updateUI();
+            }
+        }
+
+        // --- 描画実行 ---
+
+        function renderDOM() {
+            ui.drawer.el.querySelectorAll('.dynamic-rect').forEach(el => el.remove());
+            
+            instances.forEach(inst => {
+                const trayType = trayTypes.find(t => t.id === inst.typeId);
+                if (!trayType) return;
+
+                const div = document.createElement('div');
+                div.id = inst.id;
+                div.className = `rect-preview draggable dynamic-rect`;
+                if (inst.id === activeInstId) div.classList.add('is-active');
+                
+                div.innerHTML = `
+                    <span class="label-text"></span>
+                    <div class="control-btn duplicate-btn hide-on-export" data-btn-action="dup" data-btn-id="${inst.id}">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                    </div>
+                    <div class="control-btn rotate-btn hide-on-export" data-btn-action="rot" data-btn-id="${inst.id}">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"></path><polyline points="21 3 21 8 16 8"></polyline></svg>
+                    </div>
+                    <div class="control-btn delete-btn hide-on-export" data-btn-action="del" data-btn-id="${inst.id}">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                    </div>
+                `;
+                
+                ui.drawer.el.appendChild(div);
+            });
+            
+            updateDisplay();
+        }
+
+        function updateDisplay() {
+            const drawerW = parseFloat(ui.drawer.w.value) || 100;
+            const drawerH = parseFloat(ui.drawer.h.value) || 100;
+            const drawerD = parseFloat(ui.drawer.d.value) || 0;
+            
+            const pxW = getBaseUnitPx(drawerW);
+            const pxH = getBaseUnitPx(drawerH);
+            
+            const containerRect = ui.container.getBoundingClientRect();
+            const margin = window.innerWidth < 640 ? 60 : 120;
+            const drawW = containerRect.width - margin;
+            const drawH = containerRect.height - margin;
+            
+            currentScale = Math.min(1, drawW / pxW, drawH / pxH);
+            if (currentScale <= 0) currentScale = 0.5;
+            
+            ui.drawer.el.style.width = `${pxW * currentScale}px`;
+            ui.drawer.el.style.height = `${pxH * currentScale}px`;
+            ui.drawer.label.innerHTML = `引き出し: ${drawerH}(たて) × ${drawerW}(よこ) × ${drawerD}(高さ)`;
+            
+            instances.forEach(inst => inst.overlapping = false);
+            for(let i=0; i<instances.length; i++) {
+                for(let j=i+1; j<instances.length; j++) {
+                    if(checkCollision(instances[i], instances[j])) { 
+                        instances[i].overlapping = true; 
+                        instances[j].overlapping = true; 
+                    }
+                }
+            }
+
+            instances.forEach(inst => {
+                const el = document.getElementById(inst.id);
+                if (!el) return;
+                
+                const trayType = trayTypes.find(t => t.id === inst.typeId);
+                if (!trayType) return;
+
+                const displayW = inst.rotated ? trayType.h : trayType.w;
+                const displayH = inst.rotated ? trayType.w : trayType.h;
+                const trayNumber = trayTypes.findIndex(t => t.id === trayType.id) + 1;
+                
+                el.style.width = `${getBaseUnitPx(displayW) * currentScale}px`;
+                el.style.height = `${getBaseUnitPx(displayH) * currentScale}px`;
+                
+                el.style.backgroundColor = hexToRgba(trayType.color, 0.85);
+                
+                if (inst.overlapping) {
+                    el.style.backgroundColor = "rgba(239, 68, 68, 0.85)";
+                    el.classList.add('is-overlapping');
+                } else {
+                    el.classList.remove('is-overlapping');
+                }
+                
+                el.style.color = getContrastColor(trayType.color);
+                
+                const labelSpan = el.querySelector('.label-text');
+                if(labelSpan) {
+                    labelSpan.innerHTML = `
+                        <div class="font-black text-lg opacity-30 mb-0.5 leading-none">${trayNumber}</div>
+                        <div class="text-[9px] sm:text-[11px] font-bold leading-tight tracking-tighter">${displayH}×${displayW}</div>
+                    `;
+                }
+
+                if (inst.id === activeInstId) {
+                    el.classList.add('is-active');
+                } else {
+                    el.classList.remove('is-active');
+                }
+                
+                el.style.transform = `translate(${inst.x * MM_TO_PX * currentScale}px, ${inst.y * MM_TO_PX * currentScale}px)`;
+            });
+            
+            updateGuides();
+        }
+
+        // --- ガイド表示（スナップ時の補助線） ---
+        
+        function updateGuides() {
+            ui.guides.innerHTML = '';
+            if (activeInstId) {
+                drawInstanceGuides(instances.find(i => i.id === activeInstId));
+            }
+        }
+
+        function drawInstanceGuides(inst) {
+            if (!inst) return;
+            const el = document.getElementById(inst.id);
+            if(!el) return;
+            
+            const rect = el.getBoundingClientRect();
+            const base = ui.drawer.el.getBoundingClientRect();
+            const cont = ui.container.getBoundingClientRect();
+            
+            const pxToUnit = (px) => (px / (MM_TO_PX * currentScale)).toFixed(0);
+            
+            const draw = (t, l, w, h, val, orient) => {
+                const g = document.createElement('div'); 
+                g.className = 'margin-guide hide-on-export'; 
+                g.style.cssText = `top:${t}px; left:${l}px; width:${w}px; height:${h}px;`;
+                const lab = document.createElement('div'); 
+                lab.className = 'margin-label'; 
+                lab.textContent = val;
+                if (orient === 'v') lab.style.transform = 'rotate(-90deg)';
+                g.appendChild(lab); 
+                ui.guides.appendChild(g);
+            };
+            
+            draw(rect.top - cont.top + rect.height/2, base.left - cont.left, rect.left-base.left, 0, pxToUnit(rect.left-base.left), 'h');
+            draw(rect.top - cont.top + rect.height/2, rect.right - cont.left, base.right-rect.right, 0, pxToUnit(base.right-rect.right), 'h');
+            draw(base.top - cont.top, rect.left - cont.left + rect.width/2, 0, rect.top-base.top, pxToUnit(rect.top-base.top), 'v');
+            draw(rect.bottom - cont.top, rect.left - cont.left + rect.width/2, 0, base.bottom-rect.bottom, pxToUnit(base.bottom-rect.bottom), 'v');
+        }
+
+        // --- ドラッグ＆ドロップ・ボタン操作の統合管理 ---
+
+        let dStartX, dStartY;
+        
+        function handleInteractionStart(e) {
+            const btn = e.target.closest('.control-btn');
+            if (btn) {
+                e.preventDefault();
+                e.stopPropagation();
+                
+                const action = btn.getAttribute('data-btn-action');
+                const instId = btn.getAttribute('data-btn-id');
+                
+                if (action === 'del') {
+                    removeInstance(instId);
+                } else if (action === 'rot') {
+                    const inst = instances.find(i => i.id === instId);
+                    if (inst) { inst.rotated = !inst.rotated; updateUI(); }
+                } else if (action === 'dup') {
+                    const inst = instances.find(i => i.id === instId);
+                    if (inst) { duplicateInstance(inst); }
+                }
+                return;
+            }
+
+            const target = e.target.closest('.draggable');
+            if (target) {
+                ui.drawer.el.appendChild(target);
+
+                draggingInstId = target.id; 
+                activeInstId = target.id;
+                
+                const inst = instances.find(i => i.id === draggingInstId);
+                const cX = e.clientX || (e.touches ? e.touches[0].clientX : 0);
+                const cY = e.clientY || (e.touches ? e.touches[0].clientY : 0);
+                
+                dStartX = cX - (inst.x * MM_TO_PX * currentScale); 
+                dStartY = cY - (inst.y * MM_TO_PX * currentScale);
+                
+                target.style.transition = 'none'; 
+                updateUI();
+            } else if (!e.target.closest('.dynamic-rect')) { 
+                activeInstId = null; 
+                updateUI(); 
+            }
+        }
+
+        function handleMove(e) {
+            if (!draggingInstId) return;
+            if (e.cancelable) e.preventDefault();
+            
+            const inst = instances.find(i => i.id === draggingInstId);
+            const trayType = trayTypes.find(t => t.id === inst.typeId);
+            if (!trayType) return;
+
+            const cX = e.clientX || (e.touches ? e.touches[0].clientX : 0);
+            const cY = e.clientY || (e.touches ? e.touches[0].clientY : 0);
+            
+            let nx = (cX - dStartX) / (MM_TO_PX * currentScale);
+            let ny = (cY - dStartY) / (MM_TO_PX * currentScale);
+
+            const drawerW = parseFloat(ui.drawer.w.value) || 100;
+            const drawerH = parseFloat(ui.drawer.h.value) || 100;
+            
+            const nw = inst.rotated ? trayType.h : trayType.w;
+            const nh = inst.rotated ? trayType.w : trayType.h;
+            
+            const lx = (drawerW - nw) / 2;
+            const ly = (drawerH - nh) / 2;
+            const snap = SNAP_THRESHOLD_MM;
+
+            let snapX = [-lx, lx], snapY = [-ly, ly]; 
+            instances.forEach(other => {
+                if (other.id === inst.id) return;
+                const tOther = trayTypes.find(t => t.id === other.typeId);
+                if (!tOther) return;
+                const ow = other.rotated ? tOther.h : tOther.w;
+                const oh = other.rotated ? tOther.w : tOther.h;
+                
+                snapX.push(other.x - ow/2 - nw/2, other.x + ow/2 + nw/2, other.x - ow/2 + nw/2, other.x + ow/2 - nw/2, other.x);
+                snapY.push(other.y - oh/2 - nh/2, other.y + oh/2 + nh/2, other.y - oh/2 + nh/2, other.y + oh/2 - nh/2, other.y);
+            });
+
+            let closestX = snapX.reduce((prev, curr) => Math.abs(curr - nx) < Math.abs(prev - nx) ? curr : prev);
+            let closestY = snapY.reduce((prev, curr) => Math.abs(curr - ny) < Math.abs(prev - ny) ? curr : prev);
+
+            if (Math.abs(closestX - nx) < snap) nx = closestX;
+            if (Math.abs(closestY - ny) < snap) ny = closestY;
+
+            inst.x = Math.max(-lx, Math.min(lx, nx)); 
+            inst.y = Math.max(-ly, Math.min(ly, ny));
+            
+            document.getElementById(draggingInstId).style.transform = `translate(${inst.x * MM_TO_PX * currentScale}px, ${inst.y * MM_TO_PX * currentScale}px)`;
+            updateGuides();
+        }
+
+        function handleEnd() {
+            if (draggingInstId) {
+                const el = document.getElementById(draggingInstId);
+                el.style.transition = 'width 0.3s, height 0.3s, background-color 0.3s, transform 0.1s ease-out';
+                draggingInstId = null; 
+                updateDisplay();
+                triggerSave();
+            }
+        }
+
+        // --- エクスポート処理 (PDF) ---
+
+        async function exportResult(format) {
+            ui.loading.style.display = 'flex';
+            
+            const exportTarget = document.getElementById('export-target');
+            document.querySelectorAll('.hide-on-export').forEach(el => el.classList.add('hidden'));
+            
+            const header = document.getElementById('pdf-header');
+            header.classList.remove('hidden');
+            
+            // PDF出力用のテキストを更新
+            document.getElementById('pdf-drawer-size').textContent = `引き出し寸法: ${ui.drawer.h.value} (たて) × ${ui.drawer.w.value} (よこ) × ${ui.drawer.d.value || 0} (高さ) mm`;
+            
+            const originalBorder = ui.drawer.el.style.border;
+            ui.drawer.el.style.border = "4px solid #1e293b";
+            
+            await new Promise(r => setTimeout(r, 100));
+
+            try {
+                const canvas = await html2canvas(exportTarget, { 
+                    scale: 2,
+                    useCORS: true, 
+                    backgroundColor: '#ffffff'
+                });
+                
+                const imgData = canvas.toDataURL('image/png');
+                const timestamp = new Date().toISOString().slice(0,10).replace(/-/g, '');
+
+                if (format === 'pdf') {
+                    const { jsPDF } = window.jspdf;
+                    const pdf = new jsPDF('p', 'mm', 'a4');
+                    const pageWidth = pdf.internal.pageSize.getWidth();
+                    const pageHeight = pdf.internal.pageSize.getHeight();
+                    
+                    const margin = 10;
+                    const pdfImgWidth = pageWidth - (margin * 2); 
+                    const imgProps = pdf.getImageProperties(imgData);
+                    let pdfImgHeight = (imgProps.height * pdfImgWidth) / imgProps.width;
+                    
+                    if (pdfImgHeight > pageHeight - (margin * 2)) {
+                        pdfImgHeight = pageHeight - (margin * 2);
+                        const adjustedWidth = (imgProps.width * pdfImgHeight) / imgProps.height;
+                        const xOffset = (pageWidth - adjustedWidth) / 2;
+                        pdf.addImage(imgData, 'PNG', xOffset, margin, adjustedWidth, pdfImgHeight);
+                    } else {
+                        pdf.addImage(imgData, 'PNG', margin, margin, pdfImgWidth, pdfImgHeight);
+                    }
+                    
+                    pdf.save(`引き出し配置図面_${timestamp}.pdf`);
+                }
+            } catch (err) { 
+                console.error(err); 
+                const titleHtml = `<svg class="w-6 h-6 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg> エラー`;
+                await showModal(titleHtml, "図面の出力中にエラーが発生しました。", false);
+            } finally {
+                header.classList.add('hidden');
+                document.querySelectorAll('.hide-on-export').forEach(el => el.classList.remove('hidden'));
+                ui.drawer.el.style.border = originalBorder;
+                ui.loading.style.display = 'none';
+            }
+        }
+
+        // --- 展開図SVG出力用ロジック ---
+
+        function packRectangles(rects, binWidth) {
+            // シンプルな Skyline アルゴリズムによるビンパッキング
+            let skyline = [{x: 0, y: 0, w: binWidth}];
+            let packed = [];
+            
+            for (let i = 0; i < rects.length; i++) {
+                let rect = rects[i];
+                let best = { score: Infinity, x: -1, y: -1, index: -1, rotated: false };
+                
+                // 縦横どちらの向きが良いか試す
+                for (let rot of [false, true]) {
+                    let rw = rot ? rect.h : rect.w;
+                    let rh = rot ? rect.w : rect.h;
+                    
+                    if (rw > binWidth) continue;
+                    
+                    for (let j = 0; j < skyline.length; j++) {
+                        if (skyline[j].w >= rw) {
+                            let px = skyline[j].x;
+                            let py = skyline[j].y;
+                            
+                            let maxY = py;
+                            let remainW = rw;
+                            let k = j;
+                            while (remainW > 0 && k < skyline.length) {
+                                maxY = Math.max(maxY, skyline[k].y);
+                                remainW -= skyline[k].w;
+                                k++;
+                            }
+                            
+                            let score = maxY + rh;
+                            if (score < best.score) {
+                                best = { score: score, x: px, y: maxY, index: j, rotated: rot };
+                            }
+                        }
+                    }
+                }
+                
+                if (best.x === -1) return null; // この幅には収まらない
+                
+                let rw = best.rotated ? rect.h : rect.w;
+                let rh = best.rotated ? rect.w : rect.h;
+                
+                packed.push({ ...rect, x: best.x, y: best.y, rotated: best.rotated, placedW: rw, placedH: rh });
+                
+                let newSkyline = [];
+                for (let segment of skyline) {
+                    let segRight = segment.x + segment.w;
+                    let rectRight = best.x + rw;
+                    
+                    if (segment.x < best.x) {
+                        newSkyline.push({x: segment.x, y: segment.y, w: Math.min(segment.w, best.x - segment.x)});
+                    }
+                    if (segRight > rectRight) {
+                        newSkyline.push({x: Math.max(segment.x, rectRight), y: segment.y, w: segRight - Math.max(segment.x, rectRight)});
+                    }
+                }
+                newSkyline.push({x: best.x, y: best.y + rh, w: rw});
+                
+                newSkyline.sort((a, b) => a.x - b.x);
+                let merged = [];
+                for (let seg of newSkyline) {
+                    if (merged.length > 0 && merged[merged.length-1].y === seg.y) {
+                        merged[merged.length-1].w += seg.w;
+                    } else {
+                        merged.push(seg);
+                    }
+                }
+                skyline = merged;
+            }
+            
+            let totalHeight = 0;
+            for (let p of packed) {
+                totalHeight = Math.max(totalHeight, p.y + p.placedH);
+            }
+            
+            return { packed, totalHeight };
+        }
+
+        function generateTraySVGContent(tType, thickness, glueWidth) {
+            let W = tType.w;
+            let H = tType.h;
+            let D = tType.d || 0;
+            let T = thickness;
+            let G = glueWidth;
+            
+            let gTap = Math.min(G, D * 0.4); // 台形部分のテーパー量
+            
+            // 折筋（赤）
+            let crease = `
+                <path d="M ${-W/2},${-H/2} L ${W/2},${-H/2} 
+                         M ${-W/2},${H/2} L ${W/2},${H/2} 
+                         M ${-W/2},${-H/2} L ${-W/2},${H/2} 
+                         M ${W/2},${-H/2} L ${W/2},${H/2}
+                         M ${-W/2},${-H/2-T} L ${-W/2},${-H/2-D}
+                         M ${W/2},${-H/2-T} L ${W/2},${-H/2-D}
+                         M ${-W/2},${H/2+T} L ${-W/2},${H/2+D}
+                         M ${W/2},${H/2+T} L ${W/2},${H/2+D}"
+                      stroke="red" stroke-width="0.5" fill="none" />
+            `;
+            
+            // カットライン（黒）: 厚み分カットラインをずらした十字型展開図
+            let cut = `
+                <path d="M ${-W/2},${-H/2}
+                         L ${-W/2},${-H/2-T}
+                         L ${-W/2-G},${-H/2-T-gTap}
+                         L ${-W/2-G},${-H/2-D+gTap}
+                         L ${-W/2},${-H/2-D}
+                         L ${W/2},${-H/2-D}
+                         L ${W/2+G},${-H/2-D+gTap}
+                         L ${W/2+G},${-H/2-T-gTap}
+                         L ${W/2},${-H/2-T}
+                         L ${W/2},${-H/2}
+                         L ${W/2},${-H/2+T}
+                         L ${W/2+D},${-H/2+T}
+                         L ${W/2+D},${H/2-T}
+                         L ${W/2},${H/2-T}
+                         L ${W/2},${H/2}
+                         L ${W/2},${H/2+T}
+                         L ${W/2+G},${H/2+T+gTap}
+                         L ${W/2+G},${H/2+D-gTap}
+                         L ${W/2},${H/2+D}
+                         L ${-W/2},${H/2+D}
+                         L ${-W/2-G},${H/2+D-gTap}
+                         L ${-W/2-G},${H/2+T+gTap}
+                         L ${-W/2},${H/2+T}
+                         L ${-W/2},${H/2}
+                         L ${-W/2},${H/2-T}
+                         L ${-W/2-D},${H/2-T}
+                         L ${-W/2-D},${-H/2+T}
+                         L ${-W/2},${-H/2+T}
+                         Z"
+                      stroke="black" stroke-width="0.5" fill="none" />
+            `;
+            
+            // 番号などのテキストラベルも出力
+            const trayNumber = trayTypes.findIndex(t => t.id === tType.id) + 1;
+            let text = `
+                <text x="0" y="5" font-family="sans-serif" font-size="12" font-weight="bold" fill="rgba(0,0,0,0.3)" text-anchor="middle">No.${trayNumber}</text>
+                <text x="0" y="20" font-family="sans-serif" font-size="8" fill="rgba(0,0,0,0.5)" text-anchor="middle">${H} x ${W}</text>
+            `;
+            
+            return crease + cut + text;
+        }
+
+        async function exportDevelopmentsSVG() {
+            if (instances.length === 0) {
+                const titleHtml = `<svg class="w-6 h-6 text-orange-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg> お知らせ`;
+                await showModal(titleHtml, "配置されているトレーがありません。", false);
+                return;
+            }
+            
+            ui.loading.style.display = 'flex';
+            
+            // 少し待ってUIを更新
+            await new Promise(r => setTimeout(r, 50));
+            
+            let thickness = parseFloat(document.getElementById('svg-thickness').value) || 1.0;
+            let glueWidth = parseFloat(document.getElementById('svg-glue-width').value) || 10.0;
+            
+            // 各展開図のバウンディングボックスを計算 (間隔5mmを含める)
+            let rects = instances.map(inst => {
+                let type = trayTypes.find(t => t.id === inst.typeId);
+                let padding = 5;
+                // 最大幅と高さを計算
+                let wBox = Math.max(type.w + 2 * (type.d || 0), type.w + 2 * glueWidth) + padding;
+                let hBox = type.h + 2 * (type.d || 0) + padding;
+                return { id: inst.id, type: type, w: wBox, h: hBox, padding: padding };
+            });
+            
+            // 大きい順にソートしてパッキング効率を上げる
+            rects.sort((a, b) => Math.max(b.w, b.h) - Math.max(a.w, a.h));
+            
+            // 二分探索で 1:1.4 に収まる最適な幅を探す
+            let minW = 0, minArea = 0;
+            for (let r of rects) {
+                minW = Math.max(minW, r.w, r.h);
+                minArea += r.w * r.h;
+            }
+            
+            // 上限を安全なサイズ（すべて横一列に並べた長さ）に設定
+            let maxW = Math.max(Math.sqrt(minArea / 1.4) * 2, rects.reduce((sum, r) => sum + r.w, 0));
+            
+            let bestBinWidth = maxW;
+            let bestPacking = null;
+            
+            for (let iter = 0; iter < 40; iter++) {
+                let midW = (minW + maxW) / 2;
+                let result = packRectangles(rects, midW);
+                
+                // 1:1.4 (幅:高さ) の枠に収まるか
+                if (result && result.totalHeight <= 1.4 * midW) {
+                    bestBinWidth = midW;
+                    bestPacking = result;
+                    maxW = midW; // さらに小さくできるか試す
+                } else {
+                    minW = midW; // 入らなかったので広げる
+                }
+            }
+            
+            // もし何らかの理由でパッキングできなかった場合のフォールバック
+            if (!bestPacking) {
+                bestPacking = packRectangles(rects, maxW * 2);
+                bestBinWidth = maxW * 2;
+            }
+            
+            // SVG文字列の生成
+            let svgContent = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${bestBinWidth} ${bestBinWidth * 1.4}">\n`;
+            
+            bestPacking.packed.forEach(p => {
+                // padding分を中心からずらす
+                let cx = p.x + p.placedW / 2;
+                let cy = p.y + p.placedH / 2;
+                let rotation = p.rotated ? 90 : 0;
+                
+                let paths = generateTraySVGContent(p.type, thickness, glueWidth);
+                svgContent += `<g transform="translate(${cx}, ${cy}) rotate(${rotation})">\n${paths}\n</g>\n`;
+            });
+            
+            svgContent += `</svg>`;
+            
+            // ダウンロード処理
+            let blob = new Blob([svgContent], { type: 'image/svg+xml' });
+            let url = URL.createObjectURL(blob);
+            let a = document.createElement('a');
+            a.href = url;
+            a.download = `トレー展開図_${new Date().toISOString().slice(0,10).replace(/-/g, '')}.svg`;
+            a.click();
+            URL.revokeObjectURL(url);
+            
+            ui.loading.style.display = 'none';
+        }
+
+        // --- 初期化・イベント登録 ---
+        window.onload = async () => {
+            ui.newTray.color.value = presetColors[0];
+            updateUI();
+
+            await initStorage();
+
+            document.getElementById('btn-export-pdf').addEventListener('click', () => exportResult('pdf'));
+            document.getElementById('btn-export-svg').addEventListener('click', exportDevelopmentsSVG); // SVGエクスポート
+            
+            document.getElementById('drawer-h').addEventListener('input', updateDrawer);
+            document.getElementById('drawer-w').addEventListener('input', updateDrawer);
+            document.getElementById('drawer-d').addEventListener('input', updateDrawer);
+            document.getElementById('btn-add-tray').addEventListener('click', addTrayType);
+            document.getElementById('btn-clear-all').addEventListener('click', clearAllInstances);
+
+            ui.listContainer.addEventListener('click', (e) => {
+                const btn = e.target.closest('button');
+                if (!btn) return;
+                const action = btn.dataset.action;
+                const typeId = btn.dataset.typeId;
+                if (action === 'minus') removeInstanceByType(typeId);
+                else if (action === 'plus') smartAddInstance(typeId);
+                else if (action === 'delete') removeTrayType(typeId);
+            });
+
+            document.getElementById('panel-btn-rot').addEventListener('click', () => {
+                if(!activeInstId) return;
+                const inst = instances.find(i => i.id === activeInstId);
+                if (inst) { inst.rotated = !inst.rotated; updateUI(); }
+            });
+            document.getElementById('panel-btn-dup').addEventListener('click', () => {
+                if(!activeInstId) return;
+                const inst = instances.find(i => i.id === activeInstId);
+                if (inst) duplicateInstance(inst);
+            });
+            document.getElementById('panel-btn-del').addEventListener('click', () => {
+                if(!activeInstId) return;
+                removeInstance(activeInstId);
+            });
+
+            const canvasContainer = document.getElementById('canvas-container');
+            canvasContainer.addEventListener('mousedown', handleInteractionStart); 
+            window.addEventListener('mousemove', handleMove); 
+            window.addEventListener('mouseup', handleEnd);
+            
+            canvasContainer.addEventListener('touchstart', handleInteractionStart, { passive: false }); 
+            window.addEventListener('touchmove', handleMove, { passive: false }); 
+            window.addEventListener('touchend', handleEnd);
+            
+            window.addEventListener('resize', updateDisplay);
+        };
+    </script>
+</body>
+</html>
